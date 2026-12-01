@@ -97,7 +97,8 @@ export function vendorReasoningFacts(item: unknown): VendorReasoningFacts {
     if (reasoningField.mandatory === true) {
       mandatory = true;
     }
-    const efforts = firstArray(reasoningField.supported_efforts, reasoningField.supportedEfforts);
+    const efforts = firstArray(reasoningField.supported_efforts, reasoningField.supportedEfforts,
+      isRecord(reasoningField.effort) ? reasoningField.effort.valid : undefined);
     if (efforts !== undefined) {
       effortTokens.push(...efforts);
     }
@@ -199,9 +200,15 @@ export function parseStoredReasoningLevels(value: unknown): readonly ReasoningLe
  * importer can omit and let the backend default. Nonempty lists are ordered
  * allow-lists (default kept; none when not mandatory).
  */
-export function fetchedReasoningLevels(item: unknown): readonly ReasoningLevel[] {
+export function fetchedReasoningLevels(item: unknown, documentedOptional?: readonly ReasoningLevel[]): readonly ReasoningLevel[] {
+  if (documentedOptional && isRecord(item) && isRecord(item.reasoning) && item.reasoning.supported === false) {
+    return [];
+  }
   const facts = vendorReasoningFacts(item);
   const hasMapped = facts.effortTokens.some((token) => mapVendorEffort(token) !== undefined);
+  if (documentedOptional && !hasMapped && !facts.mandatory && (facts.reasoning === true || facts.hasToggle)) {
+    return documentedOptional;
+  }
   if (!hasMapped && !facts.hasToggle && facts.reasoning !== true) {
     return [];
   }

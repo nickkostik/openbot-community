@@ -103,15 +103,13 @@ impl Policy {
                 levels: &[Default, Off, Low, High, Max],
                 aliases: &[(Minimal, Low), (Medium, High), (XHigh, High)],
             }),
-            (
-                "api.kimi.ai" | "api.kimi.com",
-                "/coding" | "/coding/v1",
-                "k3.1-pro" | "k3.1-pro-highspeed",
-            ) => Some(Self {
-                kind: PolicyKind::KimiCode,
-                levels: &[Default, Low, High, Max],
-                aliases: &[(Medium, High), (XHigh, Max)],
-            }),
+            (_, _, "k3.1-pro" | "k3.1-pro-highspeed") if is_kimi_code_origin(&origin) => {
+                Some(Self {
+                    kind: PolicyKind::KimiCode,
+                    levels: &[Default, Low, High, Max],
+                    aliases: &[(Medium, High), (XHigh, Max)],
+                })
+            }
             (
                 "integrate.api.nvidia.com",
                 "" | "/v1",
@@ -177,6 +175,17 @@ pub struct DiscoveryFacts {
     pub context: Option<u64>,
     pub output: Option<u64>,
     pub protocol: Option<Protocol>,
+}
+
+pub(crate) fn is_kimi_code_origin(url: &Url) -> bool {
+    url.scheme() == "https"
+        && matches!(url.host_str(), Some("api.kimi.ai" | "api.kimi.com"))
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && matches!(url.path().trim_end_matches('/'), "/coding" | "/coding/v1")
 }
 
 pub fn discovery_facts(slug: &str, origin: &str) -> Option<DiscoveryFacts> {

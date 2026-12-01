@@ -5,7 +5,7 @@ import { secretFor, type SecretStore } from "../supervisor/secrets.ts";
 import { fetchedReasoningLevels, mapVendorEffort } from "./reasoning-efforts.ts";
 import { documentedOpenAIModel } from "../domain/openai-models.ts";
 import { isOpenCodeGoConsoleOrigin, isOpenCodeGoOrigin, OPENCODE_GO_ORIGIN } from "../domain/opencode-go.ts";
-import { DEEPSEEK_ORIGIN, documentedReasoningPolicy, isDirectDeepSeekOrigin, nvidiaEmbeddingInputs } from "../../payload/provider-maps.cjs";
+import { DEEPSEEK_ORIGIN, documentedReasoningPolicy, isDirectDeepSeekOrigin, isDirectKimiCodeOrigin, nvidiaEmbeddingInputs } from "../../payload/provider-maps.cjs";
 import { ORIGIN as CHATGPT_PLAN_ORIGIN, isDirectOrigin, readCredential as readChatGPTPlanCredential } from "../../payload/chatgpt-plan.cjs";
 
 /**
@@ -163,7 +163,7 @@ function goReasoningLevels(reasoning: Record<string, unknown> | undefined): stri
   return keepReasoningOrder(levels);
 }
 
-function normalizeEntry(item: Record<string, unknown>, id: string, directGo: boolean): FetchedModel {
+function normalizeEntry(item: Record<string, unknown>, id: string, directGo: boolean, directKimiCode: boolean): FetchedModel {
   const architecture = nestedRecord(item, "architecture");
   const topProvider = nestedRecord(item, "top_provider");
   const modelType = directGo && typeof item.type === "string" && item.type.trim()
@@ -175,6 +175,8 @@ function normalizeEntry(item: Record<string, unknown>, id: string, directGo: boo
   const mimeTypes = goChat ? firstArray(nestedRecord(item, "modalities")?.input) : undefined;
   const goModalities = filterModalities(mimeTypes?.map(value => typeof value === "string" ? value.split("/", 1)[0] : value));
   const reasoningLevels = goReasoningLevels(nestedRecord(capabilities, "reasoning"));
+  const kimiEfforts = directKimiCode && ["k3", "k3-256k", "kimi-for-coding"].includes(id)
+    ? ["default", "none", "low", "high", "max"] as const : undefined;
   return {
     id,
     name: stringOrNull(item.name ?? item.display_name),
@@ -188,7 +190,7 @@ function normalizeEntry(item: Record<string, unknown>, id: string, directGo: boo
       item.max_tokens,
     ),
     modalities: goModalities.length ? goModalities : filterModalities(firstArray(item.input_modalities, architecture?.input_modalities, item.modalities)),
-    reasoningLevels: modelType && !goChat ? [] : reasoningLevels ?? [...fetchedReasoningLevels(item)],
+    reasoningLevels: modelType && !goChat ? [] : reasoningLevels ?? [...fetchedReasoningLevels(item, kimiEfforts)],
     ...(apiType ? { apiType } : {}),
     ...(modelType ? { modelType, providerMetadata: "opencode-go" } : {}),
   };
@@ -201,6 +203,7 @@ function normalizeEntry(item: Record<string, unknown>, id: string, directGo: boo
 export function normalizeProviderModels(
   raw: unknown,
   directGo = false,
+  directKimiCode = false,
 ): { models: FetchedModel[]; skipped: number; skippedReasons: string[] } | undefined {
   const list = modelListFrom(raw);
   if (list === undefined) {
@@ -224,7 +227,7 @@ export function normalizeProviderModels(
       continue;
     }
     seen.add(id);
-    models.push(normalizeEntry(item, id, directGo));
+    models.push(normalizeEntry(item, id, directGo, directKimiCode));
   }
   return { models, skipped: skippedReasons.length, skippedReasons };
 }
@@ -358,7 +361,8 @@ async function fetchProviderModels(input: {
   if (input.chatGPTPlan && isRecord(parsed) && Array.isArray(parsed.models)) {
     parsed = { models: parsed.models.filter(item => isRecord(item) && item.visibility === "list") };
   }
-  const normalized = normalizeProviderModels(parsed, directGo);
+  const directKimiCode = isDirectKimiCodeOrigin(input.url.replace(/\/models$/, ""));
+  const normalized = normalizeProviderModels(parsed, directGo, directKimiCode);
   if (normalized === undefined) {
     return { ok: false, errorKind: "parse-error", message: "provider response is not a model list" };
   }

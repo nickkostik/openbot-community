@@ -621,13 +621,21 @@ For Chat Completions, Off sends `enable_thinking: false`. High and Max send `ena
 
 For Responses, Off, High and Max send `reasoning.effort` values of `none`, `high` and `max` respectively. [QwenCloud Responses reference](https://docs.qwencloud.com/api-reference/chat/openai-responses).
 
+### Direct Kimi Code model discovery
+
+Use **Fetch Models** on the selected account at `https://api.kimi.com/coding` or `https://api.kimi.ai/coding`. Both hosts accept `/coding` and `/coding/v1` with an optional trailing slash. For returned `k3`, `k3-256k` and `kimi-for-coding` rows, OpenBot reads the explicit efforts in `reasoning.effort.valid`. For example, `["low", "high", "max"]` with optional thinking yields Default, Off (`none`), Low, High and Max. A shorter explicit list limits the adjustable efforts to the values it contains.
+
+When a row reports optional thinking through a boolean flag alone, OpenBot supplies those same five choices for these three IDs. A requirement to keep thinking enabled or a flag disabling reasoning takes precedence over this fallback.
+
+Kimi documents High as the default for both K3 IDs and Max for `kimi-for-coding` (K2.8 Preview). Its model guide says that Off on these three IDs routes to K2.8 Preview with thinking disabled. OpenBot uses the list entry’s reasoning metadata for `kimi-for-coding-highspeed` (K2.7 Code Highspeed), which Kimi describes as having fixed thinking effort. [Kimi Code model configuration](https://www.kimi.com/code/docs/en/kimi-code/models).
+
 ### Direct Kimi Code K3.1 Pro reasoning
 
 This policy applies to the model IDs `k3.1-pro` and `k3.1-pro-highspeed` on `https://api.kimi.com/coding` or `https://api.kimi.ai/coding`, including their `/coding/v1` forms and optional trailing slashes. Their native efforts are `low`, `high` and `max`. Kimi uses High by default and rejects disabled thinking on these two models. [Kimi Code model configuration](https://www.kimi.com/code/docs/en/kimi-code/models).
 
 OpenBot offers Default, Low, High and Max. The same allow-list applies to direct discovery, provider-scoped catalog lookups for the route, effective choices read from an older saved plan, and manual model imports. This takes priority when a catalog advertises Off. Existing supported selections are retained. An unsupported active effort in an older row resolves to Default when OpenBot reads the catalog.
 
-On the matching route, a selected Low, High or Max supplies the outgoing `reasoning_effort`. If there is no selected supported effort, a supported incoming value can still apply. The hop drops unsupported values from `reasoning_effort` and `output_config.effort`, removes `thinking.type: "disabled"` or `enable_thinking: false`, and keeps other output configuration. With no supported effort left, Kimi applies its default. K3 and routes at other origins use their existing provider behavior.
+On the matching route, a selected Low, High or Max supplies the outgoing `reasoning_effort`. If there is no selected supported effort, a supported incoming value can still apply. The hop drops unsupported values from `reasoning_effort` and `output_config.effort`, removes `thinking.type: "disabled"` or `enable_thinking: false`, and keeps other output configuration. With no supported effort left, Kimi applies its default.
 
 ### Direct NVIDIA Nemotron 3.5 reasoning
 

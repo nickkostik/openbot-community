@@ -99,7 +99,7 @@ fn model(row: &Value, id: &str, origin: &str, go: bool, plan: bool) -> Model {
     } else if chat && let Some(levels) = go_reasoning(&row["capabilities"]["reasoning"]) {
         levels
     } else {
-        vendor_reasoning(row)
+        vendor_reasoning(row, id, origin)
     };
     let api = if plan {
         Some(Protocol::Responses)
@@ -237,8 +237,24 @@ fn go_reasoning(reasoning: &Value) -> Option<Vec<Effort>> {
     Some(levels.into_iter().collect())
 }
 
-fn vendor_reasoning(row: &Value) -> Vec<Effort> {
+fn vendor_reasoning(row: &Value, id: &str, origin: &str) -> Vec<Effort> {
     let facts = VendorReasoning::read(row);
+    if matches!(id, "k3" | "k3-256k" | "kimi-for-coding")
+        && url::Url::parse(origin).is_ok_and(|url| crate::catalog::is_kimi_code_origin(&url))
+    {
+        if row["reasoning"]["supported"] == false {
+            return Vec::new();
+        }
+        if facts.supported(false) && facts.levels.is_empty() && !facts.mandatory {
+            return vec![
+                Effort::Default,
+                Effort::None,
+                Effort::Low,
+                Effort::High,
+                Effort::Max,
+            ];
+        }
+    }
     if facts.supported(false) {
         facts.allow_list(false, false)
     } else {
@@ -277,6 +293,7 @@ impl VendorReasoning {
             first_array([
                 &reasoning["supported_efforts"],
                 &reasoning["supportedEfforts"],
+                &reasoning["effort"]["valid"],
             ])
             .into_iter()
             .flatten()

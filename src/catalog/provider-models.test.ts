@@ -131,6 +131,31 @@ test("direct Kimi Code discovery applies the documented K3.1 Pro efforts", async
   }
 });
 
+test("Kimi Code boolean-only lists retain the three configurable models’ Low and Max choices", async () => {
+  const entries = ["k3", "k3-256k", "kimi-for-coding", "kimi-for-coding-highspeed", "k3.1-pro"].map(id => ({ id, reasoning: true }));
+  const generic = ["default", "none", "high"];
+  const full = ["default", "none", "low", "high", "max"];
+  const pro = ["default", "low", "high", "max"];
+  for (const origin of ["https://api.kimi.com/coding/v1", "https://api.kimi.ai/coding/", "https://api.kimi.com/v1", "https://example.test/coding/v1"]) {
+    const result = await fetchModelsForProvider({
+      providerId: "fixture", catalog: makeCatalog([{ id: "fixture", name: "Fixture", origin }]),
+      secretStore: makeSecrets({ fixture: "fixture-key" }), fetchFn: async () => jsonResponse(200, { data: entries }),
+    });
+    assert.equal(result.status, 200);
+    const rows = (result.body as { models: { reasoningLevels: string[] }[] }).models;
+    const expected = origin.startsWith("https://api.kimi.") && origin.includes("/coding/") ? [full, full, full, generic, pro] : entries.map(() => generic);
+    assert.deepEqual(rows.map(row => row.reasoningLevels), expected);
+    const explicit = await fetchModelsForProvider({
+      providerId: "fixture", catalog: makeCatalog([{ id: "fixture", name: "Fixture", origin }]),
+      secretStore: makeSecrets({ fixture: "fixture-key" }), fetchFn: async () => jsonResponse(200, { data: [
+        { id: "k3", reasoning: { type: "only", effort: { valid: ["low", "high"], default: "high" } } },
+        { id: "k3-256k", reasoning: false }, { id: "kimi-for-coding", reasoning_levels: ["high"] },
+      ] }),
+    });
+    assert.deepEqual((explicit.body as { models: { reasoningLevels: string[] }[] }).models.map(m => m.reasoningLevels), [["default", "none", "low", "high"], [], generic]);
+  }
+});
+
 test("direct NVIDIA lists expose documented Nemotron reasoning and preserve other models", async () => {
   const origin = "https://integrate.api.nvidia.com/v1";
   const entries = [

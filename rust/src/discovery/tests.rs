@@ -141,6 +141,72 @@ fn openai_listing_scopes_tokens_and_keeps_only_visible_plan_descriptors() {
 }
 
 #[test]
+fn kimi_coding_catalog_recovers_efforts_from_a_boolean_only_model_list() {
+    let ids = [
+        "k3",
+        "k3-256k",
+        "kimi-for-coding",
+        "kimi-for-coding-highspeed",
+        "k3.1-pro",
+    ];
+    let raw = json!({"data": ids.map(|id| json!({"id":id, "reasoning":true}))});
+    for origin in [
+        "https://api.kimi.com/coding/v1",
+        "https://api.kimi.ai/coding/",
+    ] {
+        let direct = json!(
+            models::normalize(&raw, origin, false, false)
+                .unwrap()
+                .models
+        );
+        for row in &direct.as_array().unwrap()[..3] {
+            assert_eq!(
+                row["reasoningLevels"],
+                json!(["default", "none", "low", "high", "max"])
+            );
+        }
+        assert_eq!(
+            direct[3]["reasoningLevels"],
+            json!(["default", "none", "high"])
+        );
+        assert_eq!(
+            direct[4]["reasoningLevels"],
+            json!(["default", "low", "high", "max"])
+        );
+    }
+    let explicit = json!({"data":[{"id":"k3","reasoning":{"type":"only","effort":{"valid":["low","high"],"default":"high"}}},{"id":"k3-256k","reasoning":false},{"id":"kimi-for-coding","reasoning":{"supported":false}}]});
+    let direct = json!(
+        models::normalize(&explicit, "https://api.kimi.com/coding/v1", false, false)
+            .unwrap()
+            .models
+    );
+    assert_eq!(
+        direct[0]["reasoningLevels"],
+        json!(["default", "none", "low", "high"])
+    );
+    assert_eq!(direct[1]["reasoningLevels"], json!([]));
+    assert_eq!(direct[2]["reasoningLevels"], json!([]));
+    for origin in [
+        "https://api.kimi.com/v1",
+        "https://elsewhere.example/coding/v1",
+        "https://api.kimi.com/coding/v1?other=1",
+    ] {
+        let other = json!(
+            models::normalize(&raw, origin, false, false)
+                .unwrap()
+                .models
+        );
+        assert!(
+            other
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["reasoningLevels"] == json!(["default", "none", "high"]))
+        );
+    }
+}
+
+#[test]
 fn nvidia_embeddings_keep_their_input_modalities_even_when_the_list_omits_them() {
     let raw = json!({"data":[
         {"id":"nvidia/nemotron-3.5-embed-1b","object":"model","supports_thinking":true},

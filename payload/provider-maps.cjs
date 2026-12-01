@@ -82,9 +82,13 @@ function nvidiaEmbeddingInputs(modelId, baseUrl) {
   }
 }
 
+function isDirectKimiCodeOrigin(baseUrl) {
+  return /^https:\/\/api\.kimi\.(?:com|ai)\/coding(?:\/v1)?\/*$/i.test(baseUrl);
+}
+
 function documentedReasoningPolicy(modelId, baseUrl) {
   if (isDirectDeepSeekOrigin(baseUrl) && DEEPSEEK_V4_RE.test(modelId)) return DEEPSEEK_V4;
-  if (/^https:\/\/api\.kimi\.(?:com|ai)\/coding(?:\/v1)?\/*$/i.test(baseUrl) && /^k3\.1-pro(?:-highspeed)?$/.test(modelId)) {
+  if (isDirectKimiCodeOrigin(baseUrl) && /^k3\.1-pro(?:-highspeed)?$/.test(modelId)) {
     return KIMI_CODE_PRO;
   }
   if (modelId === "glm-5.2" && isAlibabaTokenPlanOrigin(baseUrl)) return ALIBABA_GLM52;
@@ -401,6 +405,7 @@ function applyProviderReasoningControls(body, ctx) {
 module.exports = {
   DEEPSEEK_ORIGIN: DEEPSEEK_ORIGIN,
   isDirectDeepSeekOrigin: isDirectDeepSeekOrigin,
+  isDirectKimiCodeOrigin: isDirectKimiCodeOrigin,
   nvidiaEmbeddingInputs: nvidiaEmbeddingInputs,
   documentedReasoningPolicy: documentedReasoningPolicy,
   documentedReasoningEffort: documentedReasoningEffort,

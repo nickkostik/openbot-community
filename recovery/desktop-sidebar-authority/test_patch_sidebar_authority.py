@@ -53,6 +53,44 @@ class CurrentDateGuardTests(unittest.TestCase):
                     self.assertIsInstance(dates[1], str)
                     self.assertEqual(dates[2:], [None, None, None])
 
+    def test_imported_date_predicate_matches_the_exported_definition(self):
+        patcher = load_patcher(HERE / "patch-current-date.py")
+        definition = b"function valid(e){return typeof e==`number`&&Number.isFinite(e)&&e>0}"
+        common_name = "index.eager-common-test.js"
+        common = definition + b"export{valid as testDate};"
+        renderer = self.renderer(0).replace(
+            definition.replace(b"valid(", b"p0("),
+            b'import{testDate as p0}from"./index.eager-common-test.js";')
+
+        def read(name):
+            self.assertEqual(name, common_name)
+            return common
+
+        fixed = patcher.guard_renderer_dates(renderer, read)
+        self.assertNotEqual(fixed, renderer)
+        self.assertEqual(len(fixed), len(renderer))
+        self.assertEqual(patcher.guard_renderer_dates(fixed, read), fixed)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "package.json").write_text('{"type":"module"}')
+            (root / common_name).write_bytes(common)
+            (root / "timeline.js").write_bytes(fixed + (
+                b'const clock={timeOfDay:new Intl.DateTimeFormat("en",{timeZone:"UTC"})};'
+                b'console.log(JSON.stringify([1700000000000,864e13,864e13+1,null].map('
+                b'timestampMs=>open0({timestampMs}))));'))
+            dates = json.loads(subprocess.check_output(["node", root / "timeline.js"]))
+            self.assertEqual(dates[0], "11/14/2023")
+            self.assertIsInstance(dates[1], str)
+            self.assertEqual(dates[2:], [None, None])
+
+        for unreviewed in (common.replace(b"e>0", b"e>=0"),
+                           common.replace(b"valid as testDate", b"other as testDate"),
+                           common.replace(b"valid as testDate", b"valid as unused")):
+            with self.subTest(common=unreviewed), self.assertRaises(ValueError):
+                patcher.guard_renderer_dates(renderer, lambda name: unreviewed)
+        with self.assertRaises(ValueError):
+            patcher.guard_renderer_dates(renderer.replace(b"./index.eager-common-", b"../index.eager-common-"), read)
+
     def test_mixed_or_unreviewed_renderers_are_refused(self):
         patcher = load_patcher(HERE / "patch-current-date.py")
         stock = self.renderer(0)

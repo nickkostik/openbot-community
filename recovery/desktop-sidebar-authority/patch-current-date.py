@@ -51,7 +51,35 @@ def sort_temporal_sidebar(asset):
     return asset[:match.start()] + replacement.ljust(len(match[0]), b' ') + asset[match.end():]
 
 
-def guard_renderer_dates(asset):
+COMMON_IMPORT = re.compile(
+    rb'\bimport\{([^{};]+)\}from"\./(index\.eager-common-[A-Za-z0-9_-]+\.js)"')
+NAMED_EXPORT = re.compile(rb'\bexport\{([^{};]+)\}(?=;|\s*$)')
+
+
+def binding_sources(bindings, name):
+    pattern = rb'(?:^|,)\s*(?:(' + IDENT + rb')\s+as\s+)?' + re.escape(name) + rb'\s*(?=,|$)'
+    return [match[1] or name for match in re.finditer(pattern, bindings)]
+
+
+def has_date_predicate(asset, symbol, read_sibling):
+    signature = b'(e){return typeof e==`number`&&Number.isFinite(e)&&e>0}'
+    local_count = asset.count(b'function ' + symbol + signature)
+    if local_count or read_sibling is None:
+        return local_count == 1
+
+    # Grok Bot 1.4 moved the same predicate to the renderer's shared module.
+    imports = [(module, source) for bindings, module in COMMON_IMPORT.findall(asset)
+               for source in binding_sources(bindings, symbol)]
+    if len(imports) != 1:
+        return False
+    module, exported = imports[0]
+    common = read_sibling(module.decode('ascii'))
+    definitions = [source for bindings in NAMED_EXPORT.findall(common)
+                   for source in binding_sources(bindings, exported)]
+    return len(definitions) == 1 and common.count(b'function ' + definitions[0] + signature) == 1
+
+
+def guard_renderer_dates(asset, read_sibling=None):
     stock = list(STOCK.finditer(asset))
     fixed = list(FIXED.finditer(asset))
     readers = stock or fixed
@@ -63,8 +91,7 @@ def guard_renderer_dates(asset):
         raise ValueError('Unknown or partially modified renderer; original preserved')
     for match in readers:
         predicate, reader = (match.group(k) for k in ('predicate', 'reader'))
-        predicate_anchor = b'function '+predicate+b'(e){return typeof e==`number`&&Number.isFinite(e)&&e>0}'
-        if asset.count(predicate_anchor) != 1 or asset.count(reader+b'(t)') < 1:
+        if not has_date_predicate(asset, predicate, read_sibling) or reader+b'(t)' not in asset:
             raise ValueError('Timestamp reader contract changed; original preserved')
 
     changed = asset
@@ -79,25 +106,41 @@ def guard_renderer_dates(asset):
     return changed
 
 
+def checked_asset(archive, data_start, entries, name):
+    entry = entries.get(name, {})
+    if 'offset' not in entry or entry.get('unpacked'):
+        raise ValueError('Missing packed renderer asset: ' + name)
+    start = data_start + int(entry['offset'])
+    end = start + entry['size']
+    if not data_start <= start <= end <= len(archive):
+        raise ValueError('Renderer asset lies outside archive')
+    asset = archive[start:end]
+    integrity = entry.get('integrity',{})
+    block_size = integrity.get('blockSize',0)
+    if integrity.get('algorithm') != 'SHA256' or block_size <= 0 or integrity.get('hash') != hashlib.sha256(asset).hexdigest() or integrity.get('blocks') != [hashlib.sha256(asset[i:i+block_size]).hexdigest() for i in range(0,len(asset),block_size)]:
+        raise ValueError('Renderer integrity does not match archive; original preserved')
+    return start, asset
+
+
 def main():
     before = ASAR.read_bytes()
     _, header_size, _, json_size = struct.unpack_from('<IIII', before)
     header = json.loads(before[16:16+json_size]); assets = header
     for part in ('dist','renderer','assets'):
         assets = assets['files'][part]
-    candidates = [(name,entry) for name,entry in assets['files'].items() if re.fullmatch(r'index\.eager-app-[A-Za-z0-9_-]+\.js',name)]
+    entries = assets['files']
+    candidates = [name for name in entries if re.fullmatch(r'index\.eager-app-[A-Za-z0-9_-]+\.js',name)]
     if len(candidates) != 1:
         raise ValueError('Unknown or ambiguous renderer asset; original preserved')
-    asset_name,entry = candidates[0]
-    start = 8 + header_size + int(entry['offset']); end = start + entry['size']
-    if start < 8 + header_size or end > len(before):
-        raise ValueError('Renderer asset lies outside archive')
-    asset = before[start:end]
-    integrity = entry.get('integrity',{})
-    block_size = integrity.get('blockSize',0)
-    if integrity.get('algorithm') != 'SHA256' or block_size <= 0 or integrity.get('hash') != hashlib.sha256(asset).hexdigest() or integrity.get('blocks') != [hashlib.sha256(asset[i:i+block_size]).hexdigest() for i in range(0,len(asset),block_size)]:
-        raise ValueError('Renderer integrity does not match archive; original preserved')
-    dated = guard_renderer_dates(asset)
+    asset_name, = candidates
+    data_start = 8 + header_size
+    start, asset = checked_asset(before, data_start, entries, asset_name)
+    end = start + len(asset)
+
+    def read_sibling(name):
+        return checked_asset(before, data_start, entries, name)[1]
+
+    dated = guard_renderer_dates(asset, read_sibling)
     changed = sort_temporal_sidebar(dated)
     if changed == asset:
         print('Desktop archive already current'); return

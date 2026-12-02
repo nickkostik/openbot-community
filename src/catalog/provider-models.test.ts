@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { type Catalog, type SecretBytes } from "../domain/types.ts";
 import { type SecretStore } from "../supervisor/secrets.ts";
-import { fetchModelsForProvider, modelsUrl, normalizeProviderModels, OPENAI_CODEX_MODELS_URL, type FetchLike } from "./provider-models.ts";
+import { fetchModelsForProvider, modelsUrl, normalizeProviderModels, OPENAI_CODEX_MODELS_URL, type FetchedModel, type FetchLike } from "./provider-models.ts";
 import { ORIGIN, SCOPES } from "../../payload/chatgpt-plan.cjs";
 
 type ResponseStub = { readonly status: number; readonly ok: boolean; text(): Promise<string> };
@@ -35,6 +35,35 @@ function makeSecrets(entries: Record<string, string>): SecretStore {
   }
   return { providers };
 }
+
+test("NVIDIA discovery classifies sparse embedding rows only on direct accounts", async () => {
+  const origin = "https://integrate.api.nvidia.com/v1";
+  const slug = "nvidia/nemotron-3.5-embed-8b";
+  const catalog = makeCatalog([
+    { id: "nvidia", name: "Primary", origin },
+    { id: "nvidia-2", name: "Secondary", origin },
+    { id: "proxy", name: "Proxy", origin: "https://proxy.example.test/v1" },
+  ]);
+  const secretStore = makeSecrets({ nvidia: "fixture-nvidia", "nvidia-2": "fixture-nvidia-2", proxy: "fixture-proxy" });
+  for (const providerId of ["nvidia", "nvidia-2", "proxy"]) {
+    const result = await fetchModelsForProvider({
+      providerId, catalog, secretStore, fetchFn: async (url, init) => {
+        assert.equal(init?.headers?.Authorization, `Bearer fixture-${providerId}`);
+        assert.equal(url, (providerId === "proxy" ? "https://proxy.example.test/v1" : origin) + "/models");
+        return jsonResponse(200, { data: [{ id: slug, object: "model", reasoning_levels: ["high"] }] });
+      },
+    });
+    assert.equal(result.status, 200);
+    const [model] = (result.body as { models: FetchedModel[] }).models;
+    if (providerId === "proxy") {
+      assert.equal(model?.modelType, undefined);
+    } else {
+      assert.equal(model?.modelType, "embedding");
+      assert.deepEqual(model?.modalities, ["text", "image"]);
+      assert.deepEqual(model?.reasoningLevels, []);
+    }
+  }
+});
 
 test("modelsUrl reuses the hop base-URL normalization", () => {
   assert.equal(modelsUrl("https://api.openai.com/v1"), "https://api.openai.com/v1/models");
@@ -99,6 +128,31 @@ test("direct Kimi Code discovery applies the documented K3.1 Pro efforts", async
     const generic = ["default", "none", "low", "high", "max"];
     const pro = origin.includes("example.test") ? generic : ["default", "low", "high", "max"];
     assert.deepEqual(models.map(row => row.reasoningLevels), [pro, pro, generic]);
+  }
+});
+
+test("Kimi Code boolean-only lists retain the three configurable models’ Low and Max choices", async () => {
+  const entries = ["k3", "k3-256k", "kimi-for-coding", "kimi-for-coding-highspeed", "k3.1-pro"].map(id => ({ id, reasoning: true }));
+  const generic = ["default", "none", "high"];
+  const full = ["default", "none", "low", "high", "max"];
+  const pro = ["default", "low", "high", "max"];
+  for (const origin of ["https://api.kimi.com/coding/v1", "https://api.kimi.ai/coding/", "https://api.kimi.com/v1", "https://example.test/coding/v1"]) {
+    const result = await fetchModelsForProvider({
+      providerId: "fixture", catalog: makeCatalog([{ id: "fixture", name: "Fixture", origin }]),
+      secretStore: makeSecrets({ fixture: "fixture-key" }), fetchFn: async () => jsonResponse(200, { data: entries }),
+    });
+    assert.equal(result.status, 200);
+    const rows = (result.body as { models: { reasoningLevels: string[] }[] }).models;
+    const expected = origin.startsWith("https://api.kimi.") && origin.includes("/coding/") ? [full, full, full, generic, pro] : entries.map(() => generic);
+    assert.deepEqual(rows.map(row => row.reasoningLevels), expected);
+    const explicit = await fetchModelsForProvider({
+      providerId: "fixture", catalog: makeCatalog([{ id: "fixture", name: "Fixture", origin }]),
+      secretStore: makeSecrets({ fixture: "fixture-key" }), fetchFn: async () => jsonResponse(200, { data: [
+        { id: "k3", reasoning: { type: "only", effort: { valid: ["low", "high"], default: "high" } } },
+        { id: "k3-256k", reasoning: false }, { id: "kimi-for-coding", reasoning_levels: ["high"] },
+      ] }),
+    });
+    assert.deepEqual((explicit.body as { models: { reasoningLevels: string[] }[] }).models.map(m => m.reasoningLevels), [["default", "none", "low", "high"], [], generic]);
   }
 });
 

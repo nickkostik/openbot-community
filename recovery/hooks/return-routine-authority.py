@@ -15,7 +15,7 @@ def validator_digest(raw):return hashlib.sha256(raw).hexdigest()
 
 SCHEMA='openbot-return-routine-authority/v1'
 FIELDS=('name','prompt','schedule','trigger','triggerPresentation','provenance','sessionId')
-BOOKKEEPING={'id','isEnabled','createdAt','lastRunAt','nextRunAt','runs','filePath','triggerDescription','pendingNotices','raisedNotices'}
+BOOKKEEPING={'id','isEnabled','createdAt','lastRunAt','nextRunAt','runs','runHistoryUnavailable','filePath','triggerDescription','pendingNotices','raisedNotices'}
 
 
 def definitions(record):
@@ -35,6 +35,10 @@ def cloud_records(r,wrappers):
         if (rid in result or not isinstance(record,dict) or type(record.get('isEnabled'))is not bool or
                 set(record)-set(FIELDS)-BOOKKEEPING or not isinstance(record.get('id'),str)):
             raise RuntimeError('Return cloud routine definition requires review')
+        if record.get('runHistoryUnavailable') is True:
+            raise RuntimeError('Routine run history is temporarily unavailable. Refresh the source before recovery.')
+        if record.get('runHistoryUnavailable', False) is not False:
+            raise RuntimeError('Invalid routine history availability flag')
         result[rid]=record
     return result
 
@@ -149,7 +153,7 @@ def validate_prequiesced(r,journal,entry,authority,validator):
 
 def runtime_history(actual,baseline,projection):
     """Accept the native recent window, never an arbitrary subset of old rows."""
-    keys={'id','requestId','trigger','startedAt','finishedAt','status','detail','errorKind','event','coalescedRunIds'}
+    keys={'id','requestId','trigger','startedAt','finishedAt','status','detail','errorKind','event','coalescedRunIds','reportedOutcome'}
     def stamp(value):return type(value)in(int,float)and math.isfinite(value)and 0<=value<=9007199254740991
     def record(value):
         if (not isinstance(value,dict)or set(value)-keys or
@@ -157,7 +161,12 @@ def runtime_history(actual,baseline,projection):
                 value.get('trigger')not in('manual','event','schedule')or value.get('status')not in('ok','error','running')or
                 not stamp(value.get('startedAt'))or not(value.get('finishedAt')is None or stamp(value['finishedAt']))):return False
         if value.get('status')=='running'and value.get('finishedAt')is not None:return False
-        if value.get('status')!='running'and(value.get('finishedAt')is None or value['finishedAt']<value['startedAt']):return False
+        # The source uses independent wall clocks for start and finish.
+        if value.get('status')!='running'and value.get('finishedAt')is None:return False
+        outcome = value.get('reportedOutcome')
+        if outcome is not None and (not isinstance(outcome, dict) or set(outcome) != {'kind', 'reason'} or
+                not isinstance(outcome['kind'], str) or not outcome['kind'] or not isinstance(outcome['reason'], str)):
+            return False
         for key in('requestId','detail','errorKind'):
             if key in value and value[key]is not None and not isinstance(value[key],str):return False
         if 'coalescedRunIds'in value and(not isinstance(value['coalescedRunIds'],list)or
@@ -180,11 +189,23 @@ def runtime_history(actual,baseline,projection):
         if candidates is None:
             if not record(value)or value['id']in archived or value['id']in new_ids or value['startedAt']<head:return False
             new_ids.add(value['id']);new.append(value);continue
-        def stable(row):return {key:item for key,item in row.items()if key not in('status','finishedAt','detail','errorKind')}
         matched=None
         for index,old in candidates:
             if index in updates:continue
-            if value==old or(record(value)and old.get('status')=='running'and value['status']in('ok','error')and stable(old)==stable(value)):
+            if value == old:
+                matched=index;break
+            if not record(value) or value['status'] not in ('ok', 'error'):
+                continue
+            # A completion may supply its first outcome. An existing report
+            # is historical data and must still match in full.
+            mutable = set()
+            if old.get('reportedOutcome') is None and value.get('reportedOutcome') is not None:
+                mutable.add('reportedOutcome')
+            if old.get('status') == 'running':
+                mutable.update(('status', 'finishedAt', 'detail', 'errorKind'))
+            previous = {key: item for key, item in old.items() if key not in mutable}
+            current = {key: item for key, item in value.items() if key not in mutable}
+            if previous == current:
                 matched=index;break
         if matched is None:return False
         updates[matched]=value

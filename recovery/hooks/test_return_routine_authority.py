@@ -596,6 +596,42 @@ class RuntimeHistoryTests(unittest.TestCase):
         self.baseline = [native_run('baseline-' + str(index), 1000 - index) for index in range(25)]
         self.projection = copy.deepcopy(self.baseline[:20])
 
+    def test_unavailable_source_must_refresh_before_building_a_routine_plan(self):
+        routine = {'id':'daily', 'isEnabled':True, 'runs':[]}
+        def read(**fields):
+            wrapper = {'automationId':ROUTINE,'recordJson':json.dumps({**routine, **fields})}
+            return R.cloud_records(None, [wrapper])[ROUTINE]
+        self.assertEqual(read(), routine)
+        self.assertEqual(read(runHistoryUnavailable=False)['runs'], [])
+        with self.assertRaisesRegex(RuntimeError, 'temporarily unavailable'):
+            read(runHistoryUnavailable=True)
+        for flag in (0, None, 'false'):
+            with self.assertRaisesRegex(RuntimeError, 'availability flag'):
+                read(runHistoryUnavailable=flag)
+
+    def test_new_native_run_retains_outcome_and_source_clocks(self):
+        run = {**native_run('new', 1010, status='error'), 'finishedAt':1006,
+               'reportedOutcome':{'kind':'failed','reason':'Timed out.'}}
+        def accepted(row):
+            return R.runtime_history([row,*self.projection[:19]], self.baseline, self.projection)
+        self.assertTrue(accepted(run))
+        for value in ({'kind':'done'}, {'kind':None,'reason':'ok'}, {'kind':'done','reason':3},
+                      {'kind':'failed','reason':'ok','extra':True}, ['done']):
+            self.assertFalse(accepted({**run, 'reportedOutcome':value}))
+        self.assertFalse(accepted({**run, 'finishedAt':None}))
+
+    def test_completion_and_later_outcome_preserve_other_fields_and_old_reports(self):
+        earlier = native_run('one', 100, status='running')
+        finished = native_run('one', 100)
+        report = {'kind':'nothing_to_do','reason':'No matching changes.'}
+        annotated = {**finished, 'reportedOutcome':report}
+        self.assertTrue(R.runtime_history([annotated], [earlier], [earlier]))
+        self.assertTrue(R.runtime_history([annotated], [finished], [finished]))
+        self.assertTrue(R.runtime_history([annotated], [{**finished,'reportedOutcome':None}], [{**finished,'reportedOutcome':None}]))
+        self.assertFalse(R.runtime_history([{**annotated, 'finishedAt':200}], [finished], [finished]))
+        self.assertFalse(R.runtime_history([{**annotated, 'reportedOutcome':{**report,'reason':'Changed.'}}], [annotated], [annotated]))
+        self.assertFalse(R.runtime_history([finished], [annotated], [annotated]))
+
     def test_empty_or_truncated_old_subset_is_not_a_native_recent_window(self):
         for actual in ([], self.projection[:1], self.projection[:19], self.projection[1:]):
             with self.subTest(length=len(actual)):

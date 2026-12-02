@@ -52,6 +52,22 @@ test('historical runs merge exact duplicates and retain conflicting ID variants'
   const first = run(), variant = {...first,status:'error'};
   assert.deepEqual(mergeHistoricalRuns([first],[first,variant,run('later',5)]),[run('later',5),first,variant]);
 });
+test('source outcomes survive deduplication, prior file merging, and a JSON round trip', () => {
+  const saved = {...run('same',64), reportedOutcome:{kind:'nothing_to_do',reason:'No updates today.'}};
+  const revised = {...saved, reportedOutcome:{kind:'done',reason:'Updated one item.'}};
+  const failure = {...run('failure',100), finishedAt:96, status:'error', reportedOutcome:{kind:'failed',reason:'Timed out.'}};
+  const legacy = {...run('legacy',10), reportedOutcome:null};
+  const expected = [failure, saved, revised, legacy];
+  assert.deepEqual(JSON.parse(JSON.stringify(mergeRawHistoricalRuns([saved, revised, failure, legacy], [saved]))), expected);
+  for (const reportedOutcome of [[], true, {kind:'done'}, {kind:'',reason:'empty kind'}, {kind:'done',reason:5}, {kind:'done',reason:'ok',unexpected:1}]) {
+    assert.throws(() => mergeHistoricalRuns([{...saved, reportedOutcome}]), /RUN_OUTCOME_SCHEMA/);
+  }
+});
+test('an unavailable activity read is distinct from a known empty history', () => {
+  for (const flag of [false, undefined]) assert.doesNotThrow(() => validateRecord({...record(),runHistoryUnavailable:flag,runs:[]}));
+  assert.throws(() => validateRecord({...record(),runHistoryUnavailable:true,runs:[]}), /ROUTINE_RUN_HISTORY_UNAVAILABLE/);
+  for (const flag of [null, 0, 'false']) assert.throws(() => validateRecord({...record(),runHistoryUnavailable:flag}), /RECORD_HISTORY_FLAG/);
+});
 test('unknown run fields and malformed saved run envelopes refuse', () => {
   for (const patch of [{future:1},{status:'pending'},{startedAt:NaN},{trigger:'unknown'}]) assert.throws(() => mergeHistoricalRuns([{...run(),...patch}]));
 });

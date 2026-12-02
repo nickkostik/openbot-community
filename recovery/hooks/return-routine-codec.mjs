@@ -25,7 +25,9 @@ const stamp = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <=
 /** Only native record fields are admitted; derived reader fields are retained in the immutable plan. */
 export function validateRecord(record) {
   keys(record, ['id','name','prompt','trigger','schedule','triggerDescription','triggerPresentation','isEnabled',
-    'provenance','sessionId','createdAt','lastRunAt','pendingNotices','raisedNotices','nextRunAt','runs','filePath'], 'RECORD_UNKNOWN_FIELD');
+    'provenance','sessionId','createdAt','lastRunAt','pendingNotices','raisedNotices','nextRunAt','runs','runHistoryUnavailable','filePath'], 'RECORD_UNKNOWN_FIELD');
+  check(record.runHistoryUnavailable !== true, 'ROUTINE_RUN_HISTORY_UNAVAILABLE');
+  check(record.runHistoryUnavailable === undefined || record.runHistoryUnavailable === false, 'RECORD_HISTORY_FLAG');
   check(typeof record.name === 'string' && record.name.trim().length > 0 && record.name.length <= 1024 &&
     typeof record.prompt === 'string' && record.prompt.trim().length > 0 && record.prompt.length <= 1024 ** 2,
   'RECORD_TEXT');
@@ -109,7 +111,12 @@ export function mergeHistoricalRuns(...sources) {
   for (const runs of sources) {
     check(Array.isArray(runs), 'RUNS_ARRAY');
     for (const run of runs) {
-      keys(run, ['id','requestId','trigger','startedAt','finishedAt','status','detail','errorKind','event','coalescedRunIds'], 'RUN_UNKNOWN_FIELD');
+      keys(run, ['id','requestId','trigger','startedAt','finishedAt','status','detail','errorKind','event','coalescedRunIds','reportedOutcome'], 'RUN_UNKNOWN_FIELD');
+      if (run.reportedOutcome != null) {
+        const outcome = run.reportedOutcome;
+        keys(outcome, ['kind', 'reason'], 'RUN_OUTCOME_SCHEMA');
+        check(typeof outcome.kind === 'string' && outcome.kind.length > 0 && typeof outcome.reason === 'string', 'RUN_OUTCOME_SCHEMA');
+      }
       check(typeof run.id === 'string' && run.id.length > 0 && stamp(run.startedAt) &&
         (run.finishedAt === null || stamp(run.finishedAt)) && ['ok','error','running'].includes(run.status) &&
         ['manual','event','schedule'].includes(run.trigger), 'RUN_SCHEMA');
@@ -224,7 +231,14 @@ export function stageReturnRoutines(options, plan) {
         previousRuns.push(rawRuns);
       }
       const sourceRuns = mergeHistoricalRuns(record.runs ?? []);
-      for (const run of sourceRuns) assert.deepEqual(sdk.parseRuns(sdk.serializeRuns([run])),[run],'Native source run exactness');
+      for (const run of sourceRuns) {
+        const parsed = sdk.parseRuns(sdk.serializeRuns([run]));
+        const expected = {...run};
+        // Older native readers omit this field from their UI projection.
+        // The full serialized history below must still retain it verbatim.
+        if (parsed.length === 1 && !Object.hasOwn(parsed[0], 'reportedOutcome')) delete expected.reportedOutcome;
+        assert.deepEqual(parsed, [expected], 'Native source run exactness');
+      }
       const runs = mergeRawHistoricalRuns(sourceRuns,...previousRuns);
       const projected = runs.flatMap(run => sdk.parseRuns(sdk.serializeRuns([run]))).sort((a,b) => b.startedAt - a.startedAt);
       check(Number.isSafeInteger(sdk.historyLimit) && sdk.historyLimit > 0,'NATIVE_HISTORY_LIMIT');
